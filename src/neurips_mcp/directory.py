@@ -1,91 +1,81 @@
-"""Attendee directory abstraction over Firestore.
+"""Attendee directory, backed by Algolia (the app's own search backend).
 
-The mobile app keeps the attendee directory in a Firestore collection and
-subscribes to it with a real-time listener. Here we read the same collection
-over the REST API as the signed-in attendee. Only visible profiles that the
-Security Rules expose to you are returned.
-
-Field names vary by deployment, so we map defensively across common spellings.
+The attendees index is searched with a restricted key scoped to `visible:true`,
+so only attendees who opted to be visible are ever returned. Results are capped
+by `max_results` and affiliation is matched client-side (the index does not
+expose institution as a filterable facet).
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-from .firestore import FirestoreClient
+from .algolia import AlgoliaClient
 
 
-_NAME_FIELDS = ("name", "fullName", "full_name", "displayName", "display_name")
-_FIRST = ("firstName", "first_name", "givenName", "given_name")
-_LAST = ("lastName", "last_name", "familyName", "family_name", "surname")
-_AFFIL = (
-    "affiliation",
-    "institution",
-    "organization",
-    "organisation",
-    "company",
-    "employer",
-)
-_BIO = ("bio", "biography", "about", "description")
-_TITLE = ("title", "jobTitle", "job_title", "position", "role")
-_VISIBLE = ("visible", "isVisible", "is_visible", "public", "profileVisible")
-
-
-def _first(d: dict, keys) -> Any:
-    for k in keys:
-        if d.get(k):
-            return d[k]
-    return None
+def _normalise(hit: dict) -> dict:
+    return {
+        "id": hit.get("objectID") or hit.get("user_id"),
+        "name": hit.get("full_name") or hit.get("badge_name"),
+        "affiliation": hit.get("institution"),
+        "affiliation_type": hit.get("affiliation_type"),
+        "country": hit.get("country"),
+        "pronoun": hit.get("pronoun"),
+        "authorships": hit.get("authorships"),
+        "visible": hit.get("visible"),
+        "user_id": hit.get("user_id"),
+        "firebase_user_id": hit.get("firebase_user_id"),
+        "path": hit.get("path"),
+    }
 
 
 class AttendeeDirectory:
-    def __init__(self, fs: FirestoreClient, collection: str, max_results: int = 50):
-        self._fs = fs
-        self._collection = collection
+    def __init__(
+        self,
+        algolia: AlgoliaClient,
+        index: str,
+        max_results: int = 50,
+    ):
+        self._algolia = algolia
+        self._index = index
         self._max = max_results
 
     @property
-    def collection(self) -> str:
-        return self._collection
+    def index(self) -> str:
+        return self._index
 
-    def _normalise(self, doc: dict) -> dict:
-        name = _first(doc, _NAME_FIELDS)
-        if not name:
-            fn, ln = _first(doc, _FIRST), _first(doc, _LAST)
-            name = " ".join(x for x in (fn, ln) if x) or None
-        return {
-            "id": doc.get("_id"),
-            "name": name,
-            "title": _first(doc, _TITLE),
-            "affiliation": _first(doc, _AFFIL),
-            "bio": _first(doc, _BIO),
-            "pronouns": doc.get("pronouns"),
-            "visible": _first(doc, _VISIBLE),
-            "raw_fields": sorted(k for k in doc if not k.startswith("_")),
-        }
-
-    def get(self, attendee_id: str) -> dict | None:
-        doc = self._fs.get_document(f"{self._collection}/{attendee_id}")
-        return self._normalise(doc) if doc else None
+    def total(self) -> int:
+        res = self._algolia.query(self._index, "", hits_per_page=0)
+        return res.get("nbHits", 0)
 
     def search(
-        self, query: str | None = None, affiliation: str | None = None, limit: int = 25
+        self,
+        query: str | None = None,
+        affiliation: str | None = None,
+        limit: int = 25,
     ) -> list[dict]:
         limit = min(limit, self._max)
-        # Firestore has no substring search; pull a bounded page and filter here.
-        rows = self._fs.list_documents(
-            self._collection, page_size=min(100, self._max * 4), max_docs=self._max * 4
+        # If filtering by affiliation we may need to over-fetch and filter client-side.
+        want = limit if not affiliation else min(self._max, limit * 6)
+        res = self._algolia.query(
+            self._index, query or "", hits_per_page=min(want, 100)
         )
-        people = [self._normalise(r) for r in rows]
-        q = (query or "").lower().strip()
-        aff = (affiliation or "").lower().strip()
-        out = []
-        for p in people:
-            if q and q not in (p["name"] or "").lower() and q not in (p["bio"] or "").lower():
-                continue
-            if aff and aff not in (p["affiliation"] or "").lower():
-                continue
-            out.append(p)
-            if len(out) >= limit:
-                break
-        return out
+        people = [_normalise(h) for h in res.get("hits", [])]
+        if affiliation:
+            aff = affiliation.lower()
+            people = [p for p in people if aff in (p["affiliation"] or "").lower()]
+        return people[:limit]
+
+    def get(self, attendee_id: str) -> dict | None:
+        # objectID lookup via a filtered query.
+        res = self._algolia.query(
+            self._index, "", hits_per_page=1, filters=f'objectID:"{attendee_id}"'
+        )
+        hits = res.get("hits", [])
+        if not hits:
+            # Fall back to user_id.
+            res = self._algolia.query(
+                self._index, "", hits_per_page=1, filters=f'user_id:"{attendee_id}"'
+            )
+            hits = res.get("hits", [])
+        return _normalise(hits[0]) if hits else None

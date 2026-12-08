@@ -2,16 +2,25 @@
 
 All values can be overridden with environment variables (see .env.example).
 
-The Firebase values below are the *public client* identifiers that ship inside
-the NeurIPS mobile app binary. They are not secrets: any copy of the app, on any
-device, carries the same values, and Firebase enforces all access server-side
-through Security Rules. They are included as defaults only so the tool works out
-of the box. Your personal credentials (refresh token, DRF token) are NOT stored
-here — they come from the environment at runtime and never belong in the repo.
+The authenticated features are driven by the *token bundle* the app receives
+from `POST neurips.cc/api/mobile/request-tokens` at sign-in. That single response
+contains:
+
+  * auth_token            -> Django REST token ("Authorization: Token ...")
+  * algolia.app_id / attendees_search_key / attendees_index
+  * algolia.events_* (bonus: event search)
+  * firebase_token        -> (optional) Firebase custom token
+  * streamchat_*          -> (optional) chat
+
+The Algolia *search* key is a restricted, read-only key scoped to `visible:true`
+and the attendees index — so it can only ever return attendees who opted to be
+visible. Supply the bundle as a JSON file (NEURIPS_BUNDLE_FILE) or via individual
+env vars. These are *your* credentials: keep them out of version control.
 """
 
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import dataclass, field
 
@@ -20,9 +29,61 @@ def _env(name: str, default: str = "") -> str:
     return os.environ.get(name, default).strip()
 
 
+def _load_bundle() -> dict:
+    path = _env("NEURIPS_BUNDLE_FILE")
+    if path and os.path.exists(path):
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                return json.load(fh)
+        except Exception:
+            return {}
+    return {}
+
+
+_BUNDLE = _load_bundle()
+
+
+def _bundle(*keys: str, default: str = "") -> str:
+    node = _BUNDLE
+    for k in keys:
+        if not isinstance(node, dict):
+            return default
+        node = node.get(k)
+    return str(node) if node else default
+
+
 @dataclass
 class Config:
-    # --- Public Firebase client config (from the app; not secret) ---
+    # --- Django REST (neurips.cc) ---
+    drf_token: str = field(
+        default_factory=lambda: _env("NEURIPS_DRF_TOKEN") or _bundle("auth_token")
+    )
+
+    # --- Algolia (attendee + event search) ---
+    algolia_app_id: str = field(
+        default_factory=lambda: _env("NEURIPS_ALGOLIA_APP_ID")
+        or _bundle("algolia", "app_id")
+    )
+    algolia_attendees_key: str = field(
+        default_factory=lambda: _env("NEURIPS_ALGOLIA_ATTENDEES_KEY")
+        or _bundle("algolia", "attendees_search_key")
+    )
+    algolia_attendees_index: str = field(
+        default_factory=lambda: _env("NEURIPS_ALGOLIA_ATTENDEES_INDEX")
+        or _bundle("algolia", "attendees_index")
+        or "attendees-prod"
+    )
+    algolia_events_key: str = field(
+        default_factory=lambda: _env("NEURIPS_ALGOLIA_EVENTS_KEY")
+        or _bundle("algolia", "events_search_key")
+    )
+    algolia_events_index: str = field(
+        default_factory=lambda: _env("NEURIPS_ALGOLIA_EVENTS_INDEX")
+        or _bundle("algolia", "events_index")
+        or "events-prod"
+    )
+
+    # --- Optional Firebase (only for Storage/Firestore extras; not required) ---
     firebase_api_key: str = field(
         default_factory=lambda: _env(
             "NEURIPS_FIREBASE_API_KEY", "AIzaSyBijjVAMaIfaEfqYutnx3pypqx74U086ZI"
@@ -31,47 +92,24 @@ class Config:
     firebase_project_id: str = field(
         default_factory=lambda: _env("NEURIPS_FIREBASE_PROJECT_ID", "neurips-e8ba7")
     )
-    storage_bucket: str = field(
-        default_factory=lambda: _env(
-            "NEURIPS_STORAGE_BUCKET", "neurips-e8ba7.firebasestorage.app"
-        )
+    firebase_custom_token: str = field(
+        default_factory=lambda: _env("NEURIPS_FIREBASE_CUSTOM_TOKEN")
+        or _bundle("firebase_token")
     )
-
-    # --- Your personal credentials (keep out of version control) ---
-    # A Firebase refresh token for your attendee account. The server exchanges it
-    # for short-lived ID tokens as needed. See docs/AUTH.md for how to obtain it.
     firebase_refresh_token: str = field(
         default_factory=lambda: _env("NEURIPS_FIREBASE_REFRESH_TOKEN")
     )
-    # Alternatively, a one-shot Firebase custom token (from the app's backend).
-    firebase_custom_token: str = field(
-        default_factory=lambda: _env("NEURIPS_FIREBASE_CUSTOM_TOKEN")
-    )
-    # Optional: email + password, if your account was provisioned with one.
-    email: str = field(default_factory=lambda: _env("NEURIPS_EMAIL"))
-    password: str = field(default_factory=lambda: _env("NEURIPS_PASSWORD"))
-
-    # The Django REST (neurips.cc) token: "Authorization: Token <...>".
-    # If omitted, the server tries to obtain one via the request-tokens endpoint.
-    drf_token: str = field(default_factory=lambda: _env("NEURIPS_DRF_TOKEN"))
 
     # --- Behaviour / safety ---
-    conference_year: str = field(
-        default_factory=lambda: _env("NEURIPS_YEAR", "2026")
-    )
-    # Firestore collection that holds attendee profiles. Empty = auto-discover.
-    directory_collection: str = field(
-        default_factory=lambda: _env("NEURIPS_DIRECTORY_COLLECTION")
-    )
-    # Hard cap on how many directory rows any single call may return.
+    conference_year: str = field(default_factory=lambda: _env("NEURIPS_YEAR", "2026"))
     max_results: int = field(
         default_factory=lambda: int(_env("NEURIPS_MAX_RESULTS", "50") or "50")
     )
-    # Minimum seconds between outbound upstream requests (basic politeness).
     min_request_interval: float = field(
-        default_factory=lambda: float(_env("NEURIPS_MIN_REQUEST_INTERVAL", "0.3") or "0.3")
+        default_factory=lambda: float(
+            _env("NEURIPS_MIN_REQUEST_INTERVAL", "0.3") or "0.3"
+        )
     )
-    # Where to cache tokens + the public schedule between runs.
     cache_dir: str = field(
         default_factory=lambda: _env(
             "NEURIPS_CACHE_DIR",
@@ -81,7 +119,6 @@ class Config:
             ),
         )
     )
-
     user_agent: str = field(
         default_factory=lambda: _env(
             "NEURIPS_USER_AGENT", "neurips-mcp (+https://github.com/toorcn/neurips-mcp)"
@@ -93,24 +130,9 @@ class Config:
         return "https://neurips.cc"
 
     @property
-    def has_firebase_auth(self) -> bool:
-        return bool(
-            self.firebase_refresh_token
-            or self.firebase_custom_token
-            or (self.email and self.password)
-        )
+    def has_directory(self) -> bool:
+        return bool(self.algolia_app_id and self.algolia_attendees_key)
 
-    def candidate_collections(self) -> list[str]:
-        """Collection names to probe when directory_collection is unset."""
-        if self.directory_collection:
-            return [self.directory_collection]
-        return [
-            "users",
-            "attendees",
-            "profiles",
-            "user_profiles",
-            "userProfiles",
-            "directory",
-            "people",
-            "attendee_profiles",
-        ]
+    @property
+    def has_rest(self) -> bool:
+        return bool(self.drf_token)

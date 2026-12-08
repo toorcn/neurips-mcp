@@ -1,79 +1,78 @@
 # Authentication
 
 The public tools (`search_papers`, `get_paper`, `programme_stats`) need **no
-credentials** — they read the schedule JSON that NeurIPS publishes openly.
+credentials**.
 
-The attendee/notification tools act **as you**. They sign in to the conference's
-Firebase project with *your* account and can only ever see what you can already
-see in the app (your visibility settings and the project's Security Rules apply
-unchanged). You therefore need to give the server your own Firebase session.
-
-There are three ways, in order of preference.
-
-## 1. Firebase refresh token (recommended)
-
-A refresh token is long-lived; the server exchanges it for short-lived ID tokens
-automatically.
-
-How to obtain yours depends on how you use the app. The cleanest, developer-
-friendly route is to capture it once from your own device/app session with an
-HTTPS proxy you control (e.g. mitmproxy):
-
-1. Point your device or an iPad-app-on-Mac at your proxy and trust its cert.
-2. Sign out and back in to the NeurIPS app.
-3. Look for a request to `https://securetoken.googleapis.com/v1/token` or
-   `identitytoolkit.googleapis.com/v1/accounts:sign*`. The JSON response contains
-   `refresh_token` (and `id_token`).
-
-Put it in `.env`:
+The attendee/notification tools act **as you**, using the token bundle the app
+receives when you sign in. When you open the app and log in with your email, the
+app calls:
 
 ```
-NEURIPS_FIREBASE_REFRESH_TOKEN=AMf-...
+POST https://neurips.cc/api/mobile/request-tokens
 ```
 
-> Note: Firestore directory traffic in the app uses native gRPC and will **not**
-> appear in an HTTP proxy. Only the auth calls (and this server's REST reads) do.
-> That is expected — this server reads Firestore over REST, not gRPC.
+and the JSON response contains everything the client needs:
 
-## 2. Custom token
-
-If you have obtained a Firebase **custom token** from the app's backend
-(`/api/mobile/request-tokens`), set:
-
-```
-NEURIPS_FIREBASE_CUSTOM_TOKEN=eyJ...
-```
-
-The server calls `accounts:signInWithCustomToken` with it.
-
-## 3. Email + password
-
-If your attendee account has a password set (email/password sign-in is enabled
-on the project), set:
-
-```
-NEURIPS_EMAIL=you@example.com
-NEURIPS_PASSWORD=...
+```json
+{
+  "conference_id": "NeurIPS 2026",
+  "user_id": 600448,
+  "auth_token": "<40-char Django REST token>",
+  "firebase_token": "<Firebase custom token>",
+  "streamchat_token": "...",
+  "streamchat_user": { "id": "...", "name": "...", "email": "..." },
+  "algolia": {
+    "app_id": "DF83EJF5BO",
+    "attendees_search_key": "<restricted search key>",
+    "attendees_index": "attendees-prod",
+    "events_search_key": "...",
+    "events_index": "events-prod"
+  }
+}
 ```
 
-## Verifying
+This server only needs `auth_token` (for notifications/profile) and the `algolia`
+block (for attendee + event search). The Algolia **search** key is read-only and
+scoped server-side to `visible:true` on the attendees index, so it can only ever
+return attendees who chose to be visible — you cannot widen it.
 
-After setting any of the above:
+## Getting your bundle
+
+Capture that one response once with an HTTPS proxy you control (e.g. mitmproxy),
+then save it to a file.
+
+1. Run mitmproxy and trust its CA on the device running the app.
+2. Point the device (or an iPad-app-on-Mac) at the proxy.
+3. Sign out and back in to the NeurIPS app.
+4. Find the `POST /api/mobile/request-tokens` response and save its JSON body as
+   `bundle.json` in this repo (it's gitignored).
+
+> Only the auth calls and this REST endpoint traverse the proxy; the directory's
+> live updates use Firestore gRPC, which won't appear — that's fine, this server
+> reads the directory from Algolia, not Firestore.
+
+Point the server at it:
+
+```
+# .env
+NEURIPS_BUNDLE_FILE=./bundle.json
+```
+
+Or set the individual values (`NEURIPS_DRF_TOKEN`, `NEURIPS_ALGOLIA_APP_ID`,
+`NEURIPS_ALGOLIA_ATTENDEES_KEY`, ...) — see `.env.example`.
+
+## Verify
 
 ```bash
 uv run python scripts/discover.py
 ```
 
-This signs in, finds the attendee Firestore collection, and prints its field
-names (values redacted). If it reports a collection, set it explicitly for speed:
+It prints how many visible attendees are in the index, a couple of samples, and
+your notification counts. Values are not written anywhere.
 
-```
-NEURIPS_DIRECTORY_COLLECTION=users
-```
+## Lifetime
 
-## The neurips.cc REST token
-
-Notifications and profile come from `neurips.cc/api/mobile`, which uses a Django
-token (`Authorization: Token ...`). If you have it, set `NEURIPS_DRF_TOKEN`.
-Otherwise the server attempts to obtain one from your Firebase session via the
-`request-tokens` endpoint; the exact handshake can vary between app versions.
+The Algolia search key observed in the wild carries no `validUntil`, and the
+Django token is static, so one capture typically lasts the whole conference. If
+`search_attendees` starts returning a 403 (`key expired or scoped out`),
+re-capture the bundle.

@@ -1,66 +1,52 @@
 #!/usr/bin/env python3
-"""One-shot helper: authenticate, then probe the Firebase backend.
+"""Verify your credentials end to end.
 
-Run this after setting your credentials (see docs/AUTH.md) to confirm that your
-session works and to discover which Firestore collection holds the directory and
-what fields it has. It prints a small, non-sensitive summary.
+Set NEURIPS_BUNDLE_FILE (or the individual env vars) first — see docs/AUTH.md —
+then run:
 
     uv run python scripts/discover.py
+
+It checks the attendee directory (Algolia) and the notifications API (Django),
+and prints a short, non-sensitive summary.
 """
 
 from __future__ import annotations
 
-import json
 import sys
 
+from neurips_mcp.algolia import AlgoliaClient
 from neurips_mcp.config import Config
-from neurips_mcp.firebase import FirebaseAuth, FirebaseError
-from neurips_mcp.firestore import FirestoreClient
+from neurips_mcp.directory import AttendeeDirectory
+from neurips_mcp.neurips_api import NeuripsAPI
 
 
 def main() -> int:
     cfg = Config()
-    if not cfg.has_firebase_auth:
-        print("No credentials set. See docs/AUTH.md.", file=sys.stderr)
-        return 2
+    print("directory configured:", cfg.has_directory)
+    print("rest configured:     ", cfg.has_rest)
 
-    auth = FirebaseAuth(cfg.firebase_api_key)
-    if cfg.firebase_refresh_token:
-        auth.with_refresh_token(cfg.firebase_refresh_token)
-    elif cfg.firebase_custom_token:
-        auth.with_custom_token(cfg.firebase_custom_token)
+    if cfg.has_directory:
+        client = AlgoliaClient(cfg.algolia_app_id, cfg.algolia_attendees_key)
+        directory = AttendeeDirectory(client, cfg.algolia_attendees_index, cfg.max_results)
+        try:
+            total = directory.total()
+            print(f"\nAttendee index '{cfg.algolia_attendees_index}': {total} visible profiles")
+            sample = directory.search(limit=3)
+            for p in sample:
+                print(f"  - {p['name']} | {p['affiliation']}")
+        except Exception as e:  # noqa: BLE001
+            print(f"directory error: {e}", file=sys.stderr)
     else:
-        auth.with_password(cfg.email, cfg.password)
+        print("\nNo Algolia attendee key — set NEURIPS_BUNDLE_FILE (see docs/AUTH.md).")
 
-    try:
-        token = auth.id_token()
-    except FirebaseError as e:
-        print(f"Sign-in failed: {e}", file=sys.stderr)
-        return 1
-    print(f"Signed in. Firebase UID: {auth.local_id}")
-
-    fs = FirestoreClient(cfg.firebase_project_id, lambda: token)
-    candidates = cfg.candidate_collections()
-    print(f"Probing collections: {candidates}")
-    found = fs.discover_collection(candidates)
-    if not found:
-        print("No readable attendee collection found among candidates.")
-        print("Set NEURIPS_DIRECTORY_COLLECTION if you know the name.")
-        return 0
-
-    print(f"\nDirectory collection: {found}")
-    sample = fs.list_documents(found, page_size=3, max_docs=3)
-    fields: set[str] = set()
-    for row in sample:
-        fields.update(k for k in row if not k.startswith("_"))
-    print(f"Fields seen: {sorted(fields)}")
-    if sample:
-        redacted = {
-            k: ("<...>" if k not in ("_id", "pronouns") else v)
-            for k, v in sample[0].items()
-        }
-        print("Example document shape:")
-        print(json.dumps(redacted, indent=2, default=str))
+    if cfg.has_rest:
+        api = NeuripsAPI(cfg.drf_token, user_agent=cfg.user_agent)
+        try:
+            notifs = api.notifications()
+            print(f"\nNotifications: {notifs.get('count', '?')} total, "
+                  f"{notifs.get('unread_count', '?')} unread")
+        except Exception as e:  # noqa: BLE001
+            print(f"rest error: {e}", file=sys.stderr)
     return 0
 
 

@@ -1,8 +1,12 @@
 """Smoke tests that need no credentials and no network."""
 
+import httpx
+import pytest
+
+from neurips_mcp.algolia import AlgoliaClient
 from neurips_mcp.config import Config
-from neurips_mcp.firestore import document_to_dict, _encode
-from neurips_mcp.schedule import _normalise, _public
+from neurips_mcp.directory import AttendeeDirectory, _normalise
+from neurips_mcp.schedule import _normalise as sched_normalise, _public
 from neurips_mcp.server import build
 
 
@@ -11,39 +15,51 @@ def test_build_server():
     assert mcp.name == "neurips"
 
 
-def test_config_candidates_default():
-    cfg = Config(directory_collection="")
-    assert "users" in cfg.candidate_collections()
+def test_config_defaults():
+    cfg = Config()
+    assert cfg.algolia_attendees_index  # defaulted
+    assert cfg.conference_year
 
 
-def test_config_candidates_override():
-    cfg = Config(directory_collection="people")
-    assert cfg.candidate_collections() == ["people"]
-
-
-def test_firestore_decode():
-    doc = {
-        "name": "projects/p/databases/(default)/documents/users/abc",
-        "fields": {
-            "name": {"stringValue": "Ada Lovelace"},
-            "visible": {"booleanValue": True},
-            "tags": {"arrayValue": {"values": [{"stringValue": "ml"}]}},
-        },
+def test_directory_normalise():
+    hit = {
+        "objectID": "abc",
+        "full_name": "Ada Lovelace",
+        "institution": "Analytical Engine Co",
+        "visible": True,
+        "country": "UK",
     }
-    out = document_to_dict(doc)
+    out = _normalise(hit)
+    assert out["id"] == "abc"
     assert out["name"] == "Ada Lovelace"
+    assert out["affiliation"] == "Analytical Engine Co"
     assert out["visible"] is True
-    assert out["tags"] == ["ml"]
-    assert out["_id"] == "abc"
 
 
-def test_firestore_encode():
-    assert _encode(True) == {"booleanValue": True}
-    assert _encode(3) == {"integerValue": "3"}
-    assert _encode("x") == {"stringValue": "x"}
+def test_directory_search_offline(monkeypatch):
+    """search() filters affiliation client-side without hitting the network."""
+
+    class FakeAlgolia:
+        def query(self, index, query="", **kw):
+            return {
+                "hits": [
+                    {"objectID": "1", "full_name": "A", "institution": "Google"},
+                    {"objectID": "2", "full_name": "B", "institution": "Meta"},
+                ],
+                "nbHits": 2,
+            }
+
+    d = AttendeeDirectory(FakeAlgolia(), "attendees-prod", max_results=50)
+    res = d.search(query="", affiliation="google", limit=10)
+    assert len(res) == 1 and res[0]["name"] == "A"
 
 
-def test_schedule_normalise_and_search_string():
+def test_algolia_requires_keys():
+    with pytest.raises(ValueError):
+        AlgoliaClient("", "")
+
+
+def test_schedule_normalise_and_public():
     raw = [
         {
             "id": 1,
@@ -53,9 +69,8 @@ def test_schedule_normalise_and_search_string():
             "topic": "Deep Learning",
         }
     ]
-    items = _normalise(raw)
+    items = sched_normalise(raw)
     assert "scaling laws" in items[0]["_hay"]
-    assert items[0]["_authors"] == "Jane Doe"
     pub = _public(items[0])
     assert pub["title"] == "Scaling Laws"
     assert pub["authors"] == "Jane Doe"

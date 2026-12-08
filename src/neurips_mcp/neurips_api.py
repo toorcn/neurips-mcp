@@ -52,38 +52,6 @@ class NeuripsAPI:
     def authenticated(self) -> bool:
         return bool(self._token)
 
-    def exchange_firebase_token(self, id_token: str) -> str | None:
-        """Exchange a Firebase ID token for a DRF token via request-tokens.
-
-        Observed endpoint: POST /api/mobile/request-tokens. The precise payload
-        shape is not fully documented; we send the ID token as a bearer and also
-        in the body, and look for a token-like field in the response.
-        """
-        self._throttle()
-        url = f"{self._base}/api/mobile/request-tokens"
-        for payload in ({"id_token": id_token}, {"idToken": id_token}, {}):
-            try:
-                r = self._client.post(
-                    url,
-                    headers={
-                        **self._headers(auth=False),
-                        "Authorization": f"Bearer {id_token}",
-                    },
-                    json=payload,
-                )
-            except httpx.HTTPError:
-                continue
-            if r.status_code < 400:
-                try:
-                    data = r.json()
-                except Exception:
-                    continue
-                for key in ("token", "drf_token", "auth_token", "key", "access_token"):
-                    if isinstance(data, dict) and data.get(key):
-                        self._token = data[key]
-                        return self._token
-        return None
-
     def _get(self, path: str, params: dict | None = None) -> Any:
         self._throttle()
         r = self._client.get(

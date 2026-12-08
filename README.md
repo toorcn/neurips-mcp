@@ -2,45 +2,47 @@
 
 An **unofficial, read-only [MCP](https://modelcontextprotocol.io) server** for the
 NeurIPS conference app. It lets an AI assistant (Claude, etc.) search the
-programme and — when you sign in with your own attendee account — browse the
-attendee directory and your notifications, through clean tools instead of the
-app's UI.
+programme and — when you supply your own sign-in bundle — the attendee directory,
+events, and your notifications, through clean tools instead of the app's UI.
 
 > Not affiliated with or endorsed by the NeurIPS Foundation. Use it only with
 > your own account, for your own access. See **[Ethics & terms](#ethics--terms)**.
 
-## What it does
+## Tools
 
 | Tool | Auth | Description |
 |------|------|-------------|
 | `search_papers` | — | Search papers/posters by title, author, abstract, topic |
 | `get_paper` | — | One programme entry by id |
 | `programme_stats` | — | How many entries are loaded |
-| `search_attendees` | you | Search the directory by name/bio and/or affiliation |
-| `get_attendee` | you | One attendee profile by id |
+| `search_attendees` | you | Search the directory by name and/or affiliation |
+| `get_attendee` | you | One attendee by objectID / user_id |
+| `directory_stats` | you | Count of visible attendees |
+| `search_events` | you | Search the events index (talks, posters, socials) |
 | `list_notifications` | you | Your conference announcements |
-| `whoami` | you | Your identity + backend reachability |
-| `directory_collection` | you | Which Firestore collection backs the directory |
+| `whoami` | you | Which backends are configured/reachable |
 
 The programme tools work for anyone. The rest act **as you** and return only what
 your account is already allowed to see.
 
 ## How it works
 
-The NeurIPS app is a React Native / Expo app backed by:
+The NeurIPS app is a React Native / Expo app. At sign-in it calls
+`POST neurips.cc/api/mobile/request-tokens`, which returns a bundle of
+credentials for several backends:
 
-- **Firebase** (project `neurips-e8ba7`) — Firestore for the attendee directory
-  and event data, Firebase Storage for photos, Firebase Auth for login.
-- **Django REST** at `neurips.cc/api/mobile/...` — notifications, profile,
-  bookmarks, scanned contacts (token auth).
-- **Stream** — chat/DMs (not used by this server).
+- **Algolia** — the attendee directory (`attendees-prod`) and events
+  (`events-prod`). This is what powers search in the app.
+- **Django REST** at `neurips.cc/api/mobile/...` — notifications, profile
+  (token auth).
+- **Firebase** — live profile sync + photos; **Stream** — chat. (Not needed by
+  this server.)
 
-This server reproduces the **client** side: it authenticates to Firebase with
-your account and reads Firestore + the REST API over HTTPS. All access is
-enforced by the project's Firebase Security Rules exactly as for the app, so the
-server can never see more than you can. The Firebase values baked in are the
-app's *public client* identifiers (they ship in every copy of the app); your
-personal tokens live only in your local `.env`.
+This server reuses the **Algolia search key** and **Django token** from your own
+bundle. The Algolia search key is read-only and scoped server-side to
+`visible:true`, so the directory tools can only ever return attendees who opted
+to be visible — the server cannot widen that. Your credentials live only in your
+local `.env` / bundle file (both gitignored).
 
 The public programme comes from the open dataset at
 `neurips.cc/static/virtual/data/neurips-<year>-orals-posters.json`.
@@ -50,14 +52,17 @@ The public programme comes from the open dataset at
 ```bash
 git clone https://github.com/toorcn/neurips-mcp
 cd neurips-mcp
-uv sync            # or: pip install .
-cp .env.example .env   # fill in credentials for attendee tools (see docs/AUTH.md)
+uv sync                 # or: pip install .
 
-# programme-only, no credentials needed:
+# programme-only, no credentials:
 uv run neurips-mcp --transport stdio
+
+# for attendee/notification tools, add your bundle (see docs/AUTH.md):
+cp .env.example .env    # set NEURIPS_BUNDLE_FILE=./bundle.json
+uv run python scripts/discover.py   # verify
 ```
 
-Add to Claude Desktop (`claude_desktop_config.json`):
+Claude Desktop (`claude_desktop_config.json`):
 
 ```json
 {
@@ -65,7 +70,7 @@ Add to Claude Desktop (`claude_desktop_config.json`):
     "neurips": {
       "command": "uv",
       "args": ["--directory", "/path/to/neurips-mcp", "run", "neurips-mcp"],
-      "env": { "NEURIPS_FIREBASE_REFRESH_TOKEN": "..." }
+      "env": { "NEURIPS_BUNDLE_FILE": "/path/to/bundle.json" }
     }
   }
 }
@@ -74,52 +79,30 @@ Add to Claude Desktop (`claude_desktop_config.json`):
 ## Self-hosting (HTTP)
 
 ```bash
-cp .env.example .env     # add your credentials
+cp .env.example .env     # add your bundle/credentials
 docker compose up -d     # serves MCP over streamable-HTTP on :8000
 ```
 
-The endpoint is `http://<host>:8000/mcp`. Put it behind your own TLS/reverse
-proxy and auth if you expose it beyond localhost — it carries your session.
+Endpoint: `http://<host>:8000/mcp`. Put it behind your own TLS/auth if you expose
+it beyond localhost — it carries your session.
 
-Without Docker:
-
-```bash
-uv run neurips-mcp --transport http --host 0.0.0.0 --port 8000
-```
+Without Docker: `uv run neurips-mcp --transport http --host 0.0.0.0 --port 8000`.
 
 ## Authentication
 
-See **[docs/AUTH.md](docs/AUTH.md)**. In short: provide a Firebase refresh token
-(preferred), a custom token, or email+password, in `.env`. Then verify + discover
-your directory collection:
-
-```bash
-uv run python scripts/discover.py
-```
-
-## Status / known unknowns
-
-This is reverse-engineered from the official app's observed behaviour. Two things
-are deployment-specific and auto-handled but may need a nudge:
-
-- **Directory collection name** — auto-discovered from a candidate list; override
-  with `NEURIPS_DIRECTORY_COLLECTION` if discovery misses.
-- **`request-tokens` handshake** — the Firebase→Django token exchange shape can
-  vary; set `NEURIPS_DRF_TOKEN` directly if the notification tools 401.
-
-PRs welcome, especially confirming collection names/fields for a given year.
+See **[docs/AUTH.md](docs/AUTH.md)**. In short: capture your `request-tokens`
+response once, save it as `bundle.json`, point `NEURIPS_BUNDLE_FILE` at it.
 
 ## Ethics & terms
 
-- **Your access only.** Sign in as yourself; don't use someone else's account.
+- **Your access only.** Use your own bundle; don't use someone else's.
+- **Visible attendees only.** Enforced by the search key, not just convention.
 - **No bulk scraping.** Results are capped (`NEURIPS_MAX_RESULTS`) and requests
-  are throttled by default. Don't remove these to harvest the directory.
-- **Respect visibility.** The directory only shows attendees who opted to be
-  visible; the server honours that because Firebase does.
-- **Respect the conference's terms.** Programmatic access may be against the
-  app's or conference's terms of use. You are responsible for your use. Consider
-  asking the organisers (`mobile-support@eventhosts.cc`) about an official API.
-- **Privacy.** Don't republish attendees' personal data. Delete cached data after
+  throttled by default. Don't modify it to harvest the directory.
+- **Respect the conference's terms.** Programmatic access may be against the app's
+  or conference's terms of use; you are responsible for your use. Consider asking
+  the organisers (`mobile-support@eventhosts.cc`) about an official API.
+- **Privacy.** Don't republish attendees' personal data; delete cached data after
   the event.
 
 MIT licensed. See [LICENSE](LICENSE).

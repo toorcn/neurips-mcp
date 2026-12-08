@@ -4,6 +4,10 @@
 !.env.example
 *.token
 tokens.json
+bundle.json
+*.bundle.json
+my_token.json
+request_tokens_full.json
 
 # python
 __pycache__/
