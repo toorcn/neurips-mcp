@@ -1,0 +1,18 @@
+services:
+  neurips-mcp:
+    build: .
+    image: neurips-mcp:latest
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    environment:
+      NEURIPS_TRANSPORT: http
+      HOST: 0.0.0.0
+      PORT: "8000"
+    volumes:
+      - neurips-cache:/data/cache
+
+volumes:
+  neurips-cache:
