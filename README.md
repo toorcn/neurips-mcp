@@ -1,5 +1,9 @@
 # neurips-mcp
 
+<p align="center">
+  <img src="docs/hero.png" alt="Ask the NeurIPS conference instead of fighting the app: one question fans out to search_papers, search_attendees, and search_events." width="820">
+</p>
+
 An **unofficial, read-only [MCP](https://modelcontextprotocol.io) server** for the
 NeurIPS conference app. It lets an AI assistant (Claude, etc.) search the
 programme and — when you supply your own sign-in bundle — the attendee directory,
@@ -24,6 +28,10 @@ events, and your notifications, through clean tools instead of the app's UI.
 
 The programme tools work for anyone. The rest act **as you** and return only what
 your account is already allowed to see.
+
+> **Using this from an agent?** [AGENTS.md](AGENTS.md) is a copy-and-use guide —
+> client config, the full tool catalog with example calls, and guardrails — safe
+> to hand to Claude / Cursor / Cline verbatim.
 
 ## How it works
 
