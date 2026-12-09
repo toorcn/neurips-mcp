@@ -100,6 +100,19 @@ class Config:
         default_factory=lambda: _env("NEURIPS_FIREBASE_REFRESH_TOKEN")
     )
 
+    # --- Stream Chat (messaging / direct messages) ----------------------
+    streamchat_api_key: str = field(
+        default_factory=lambda: _env("NEURIPS_STREAM_API_KEY", "dqbwayfyrxkv")
+    )
+    streamchat_token: str = field(
+        default_factory=lambda: _env("NEURIPS_STREAM_TOKEN")
+        or _bundle("streamchat_token")
+    )
+    streamchat_user_id: str = field(
+        default_factory=lambda: _env("NEURIPS_STREAM_USER_ID")
+        or _bundle("streamchat_user", "id")
+    )
+
     # --- Behaviour / safety ---
     conference_year: str = field(default_factory=lambda: _env("NEURIPS_YEAR", "2026"))
     max_results: int = field(
@@ -136,3 +149,7 @@ class Config:
     @property
     def has_rest(self) -> bool:
         return bool(self.drf_token)
+
+    @property
+    def has_chat(self) -> bool:
+        return bool(self.streamchat_api_key and self.streamchat_token and self.streamchat_user_id)

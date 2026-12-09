@@ -1,8 +1,9 @@
 # AGENTS.md — neurips-mcp
 
 Copy-and-use guide for AI agents (Claude, Cursor, Cline, custom MCP clients) that
-want to use **neurips-mcp**, an unofficial, read-only MCP server for the NeurIPS
-conference app.
+want to use **neurips-mcp**, an unofficial MCP server for the NeurIPS conference
+app. Every tool is read-only except `send_direct_message`, which is gated behind
+`confirm=true` (see Guardrails).
 
 This file is safe to hand to an agent verbatim. It describes what the server
 exposes and how to call it. It contains **no credentials** — those stay in the
@@ -64,7 +65,15 @@ and acts **as that user**, returning only what their account may already see.
 | `directory_stats` | you | — | Count of visible attendees |
 | `search_events` | you | `query` (str), `limit` (int, opt) | Events: title, type, speakers, room, start time, day |
 | `list_notifications` | you | `page` (int, opt) | Your conference announcements |
+| `list_conversations` | you | `limit` (int, opt) | Your chat channels + DMs, newest first, with last-message preview |
+| `read_conversation` | you | `channel_id` (str), `limit` (int, opt) | Recent messages in one channel (group or DM) |
+| `read_direct_messages` | you | `attendee` (str), `limit` (int, opt) | Your 1:1 DM thread with a person (`exists:false` if none; nothing created) |
+| `chat_unread` | you | — | Your unread-message totals |
+| `send_direct_message` | you ⚠️ | `attendee` (str), `text` (str), `confirm` (bool) | Send a 1:1 DM **as you**. Returns a preview and sends nothing unless `confirm=true` |
 | `whoami` | you | — | Which backends are configured/reachable |
+
+`attendee` for the DM tools is an attendee `objectID` / `user_id` (resolved via
+the directory) **or** a Stream user id directly (e.g. `jack-min-ong-he-him`).
 
 ### Example calls
 
@@ -80,6 +89,18 @@ search_attendees({ "affiliation": "DeepMind", "limit": 10 })
 // Events & notifications
 search_events({ "query": "agents" })
 list_notifications({ "page": 1 })
+
+// Chat (read)
+list_conversations({ "limit": 20 })
+read_direct_messages({ "attendee": "jack-min-ong-he-him" })
+read_conversation({ "channel_id": "<id from list_conversations>" })
+chat_unread({})
+
+// Chat (write) — two-step by design:
+// 1) preview (no confirm) returns what WOULD be sent, sends nothing
+send_direct_message({ "attendee": "120923", "text": "Hey, coffee at NeurIPS?" })
+// 2) only after the operator says yes, re-call with confirm:true
+send_direct_message({ "attendee": "120923", "text": "Hey, coffee at NeurIPS?", "confirm": true })
 
 // Sanity check
 whoami({})
@@ -101,7 +122,12 @@ whoami({})
 
 ## 4. Guardrails (do not work around these)
 
-- **Read-only.** There are no write/DM/RSVP tools here, by design.
+- **Almost everything is read-only.** The one write tool is
+  `send_direct_message`. Never call it with `confirm=true` unless the operator
+  has, in this session, explicitly told you to send *that* message to *that*
+  person. The preview (no `confirm`) is for showing them what you'd send; wait
+  for their go-ahead. Never batch-message, never cold-DM strangers, never send
+  on a schedule or on anyone's behalf but the operator's.
 - **Visible attendees only.** The Algolia key is scoped server-side to
   `visible:true`; you cannot see attendees who opted out. Don't try.
 - **The operator's access only.** You are acting as the signed-in user. Don't use

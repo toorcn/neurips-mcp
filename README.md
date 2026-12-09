@@ -4,10 +4,15 @@
   <img src="docs/hero.png" alt="Ask the NeurIPS conference instead of fighting the app: one question fans out to search_papers, search_attendees, and search_events." width="820">
 </p>
 
-An **unofficial, read-only [MCP](https://modelcontextprotocol.io) server** for the
-NeurIPS conference app. It lets an AI assistant (Claude, etc.) search the
-programme and — when you supply your own sign-in bundle — the attendee directory,
-events, and your notifications, through clean tools instead of the app's UI.
+An **unofficial [MCP](https://modelcontextprotocol.io) server** for the NeurIPS
+conference app. It lets an AI assistant (Claude, etc.) search the programme and —
+when you supply your own sign-in bundle — the attendee directory, events, your
+notifications, and your chat conversations, through clean tools instead of the
+app's UI.
+
+Everything is **read-only except one tool**: `send_direct_message`, which is
+gated behind an explicit `confirm=true` and acts only as you. If you never pass
+`confirm`, the server never sends anything.
 
 > Not affiliated with or endorsed by the NeurIPS Foundation. Use it only with
 > your own account, for your own access. See **[Ethics & terms](#ethics--terms)**.
@@ -24,10 +29,16 @@ events, and your notifications, through clean tools instead of the app's UI.
 | `directory_stats` | you | Count of visible attendees |
 | `search_events` | you | Search the events index (talks, posters, socials) |
 | `list_notifications` | you | Your conference announcements |
+| `list_conversations` | you | Your chat channels + DMs, newest first |
+| `read_conversation` | you | Messages in one channel by id |
+| `read_direct_messages` | you | Your 1:1 DM thread with a person |
+| `chat_unread` | you | Your unread-message totals |
+| `send_direct_message` | you ⚠️ | Send a 1:1 DM **as you** — gated behind `confirm=true` |
 | `whoami` | you | Which backends are configured/reachable |
 
 The programme tools work for anyone. The rest act **as you** and return only what
-your account is already allowed to see.
+your account is already allowed to see. `send_direct_message` is the only tool
+that writes: without `confirm=true` it returns a preview and sends nothing.
 
 > **Using this from an agent?** [AGENTS.md](AGENTS.md) is a copy-and-use guide —
 > client config, the full tool catalog with example calls, and guardrails — safe
@@ -43,11 +54,13 @@ credentials for several backends:
   (`events-prod`). This is what powers search in the app.
 - **Django REST** at `neurips.cc/api/mobile/...` — notifications, profile
   (token auth).
-- **Firebase** — live profile sync + photos; **Stream** — chat. (Not needed by
-  this server.)
+- **Stream Chat** (`getstream.io`) — every conversation: announcement channels,
+  the "community" group chats, and 1:1 DMs. Authenticated with your per-user
+  Stream JWT from the bundle; you can only see/act as yourself.
+- **Firebase** — live profile sync + photos. (Not needed by this server.)
 
-This server reuses the **Algolia search key** and **Django token** from your own
-bundle. The Algolia search key is read-only and scoped server-side to
+This server reuses the **Algolia search key**, **Django token**, and **Stream
+chat token** from your own bundle. The Algolia search key is read-only and scoped server-side to
 `visible:true`, so the directory tools can only ever return attendees who opted
 to be visible — the server cannot widen that. Your credentials live only in your
 local `.env` / bundle file (both gitignored).
@@ -104,6 +117,11 @@ response once, save it as `bundle.json`, point `NEURIPS_BUNDLE_FILE` at it.
 ## Ethics & terms
 
 - **Your access only.** Use your own bundle; don't use someone else's.
+- **Messaging is you, really you.** `send_direct_message` posts a real message
+  from your account and opens a DM the recipient sees. It only fires with
+  `confirm=true`; keep it that way and send only with your own deliberate
+  go-ahead. Don't use it to spam or to message people who didn't ask to hear
+  from you.
 - **Visible attendees only.** Enforced by the search key, not just convention.
 - **No bulk scraping.** Results are capped (`NEURIPS_MAX_RESULTS`) and requests
   throttled by default. Don't modify it to harvest the directory.

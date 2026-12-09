@@ -23,6 +23,7 @@ from .config import Config
 from .directory import AttendeeDirectory
 from .neurips_api import NeuripsAPI
 from .schedule import Schedule
+from .stream_chat import StreamChatClient
 
 
 class Services:
@@ -34,6 +35,7 @@ class Services:
         self._dir: AttendeeDirectory | None = None
         self._events: AlgoliaClient | None = None
         self._api: NeuripsAPI | None = None
+        self._chat: StreamChatClient | None = None
 
     def directory(self) -> AttendeeDirectory:
         if self._dir is None:
@@ -76,6 +78,22 @@ class Services:
                 min_interval=self.cfg.min_request_interval,
             )
         return self._api
+
+    def chat(self) -> StreamChatClient:
+        if self._chat is None:
+            if not self.cfg.has_chat:
+                raise RuntimeError(
+                    "Messaging needs your Stream chat token. Provide the "
+                    "request-tokens bundle (NEURIPS_BUNDLE_FILE) — see docs/AUTH.md."
+                )
+            self._chat = StreamChatClient(
+                self.cfg.streamchat_api_key,
+                self.cfg.streamchat_token,
+                self.cfg.streamchat_user_id,
+                user_agent=self.cfg.user_agent,
+                min_interval=self.cfg.min_request_interval,
+            )
+        return self._chat
 
 
 def build(cfg: Config | None = None) -> MCPServer:
@@ -139,12 +157,80 @@ def build(cfg: Config | None = None) -> MCPServer:
         """List your conference notifications/announcements."""
         return svc.api().notifications(page=page)
 
+    # ---- messaging (Stream Chat) ---------------------------------------
+    @mcp.tool()
+    def list_conversations(limit: int = 30) -> list[dict]:
+        """List your chat conversations (group channels and 1:1 DMs).
+
+        Most recent first. Each entry has an ``id`` (use it with
+        read_conversation), a ``kind`` ("dm" or "group"), the other members of a
+        DM, and a preview of the last message. Read-only."""
+        return svc.chat().list_conversations(limit=min(limit, 100))
+
+    @mcp.tool()
+    def read_conversation(channel_id: str, limit: int = 30) -> dict:
+        """Read recent messages from one conversation by its channel id.
+
+        Works for group channels and DMs you are a member of. Read-only."""
+        return svc.chat().read_channel(channel_id, message_limit=min(limit, 100))
+
+    @mcp.tool()
+    def read_direct_messages(attendee: str, limit: int = 30) -> dict:
+        """Read your 1:1 DM thread with a person. Read-only.
+
+        ``attendee`` may be an attendee objectID / user_id (resolved via the
+        directory) or a Stream user id directly. Returns ``exists: false`` with
+        no messages if you have never DMed each other — nothing is created."""
+        stream_id = svc.directory().stream_id_for(attendee)
+        if not stream_id:
+            return {"error": f"Could not resolve a chat id for '{attendee}'. "
+                             "They may not be a visible attendee."}
+        return svc.chat().read_dm(stream_id, message_limit=min(limit, 100))
+
+    @mcp.tool()
+    def chat_unread() -> dict:
+        """Your unread-message totals across all conversations. Read-only."""
+        u = svc.chat().unread()
+        return {
+            "total_unread_count": u.get("total_unread_count"),
+            "total_unread_channels": len(u.get("channels", [])),
+            "channels": [
+                {"cid": c.get("channel_id") or c.get("cid"),
+                 "unread": c.get("unread_count")}
+                for c in u.get("channels", [])
+            ],
+        }
+
+    @mcp.tool()
+    def send_direct_message(attendee: str, text: str, confirm: bool = False) -> dict:
+        """Send a 1:1 DM to a person, AS YOU. This is a real, visible action.
+
+        ``attendee`` is an attendee objectID / user_id, or a Stream user id.
+        Sending (and opening a new DM, which creates a channel the recipient can
+        see) only happens when ``confirm=true`` is passed — otherwise this
+        returns a preview of what *would* be sent, so a caller must deliberately
+        opt in. Use sparingly and only with the operator's explicit go-ahead."""
+        stream_id = svc.directory().stream_id_for(attendee)
+        if not stream_id:
+            return {"error": f"Could not resolve a chat id for '{attendee}'. "
+                             "They may not be a visible attendee."}
+        if not confirm:
+            return {
+                "preview": True,
+                "would_send_to": stream_id,
+                "text": text,
+                "note": "No message was sent. Re-call with confirm=true to send.",
+            }
+        return svc.chat().send_dm(stream_id, text)
+
     @mcp.tool()
     def whoami() -> dict:
         """Report which backends are configured and reachable for this session."""
         out: dict[str, Any] = {
             "directory_configured": cfg.has_directory,
             "rest_configured": cfg.has_rest,
+            "chat_configured": cfg.has_chat,
+            "chat_user_id": cfg.streamchat_user_id or None,
             "year": cfg.conference_year,
         }
         if cfg.has_rest:

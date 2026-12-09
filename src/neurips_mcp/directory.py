@@ -25,6 +25,8 @@ def _normalise(hit: dict) -> dict:
         "visible": hit.get("visible"),
         "user_id": hit.get("user_id"),
         "firebase_user_id": hit.get("firebase_user_id"),
+        "streamchat_user_id": hit.get("streamchat_user_id"),
+        "linkedin_username": hit.get("linkedin_username"),
         "path": hit.get("path"),
     }
 
@@ -79,3 +81,14 @@ class AttendeeDirectory:
             )
             hits = res.get("hits", [])
         return _normalise(hits[0]) if hits else None
+
+    def stream_id_for(self, attendee_id: str) -> str | None:
+        """Resolve an attendee's Stream chat user id (for DMs).
+
+        Accepts an objectID / user_id. Returns the ``streamchat_user_id`` of the
+        matching *visible* attendee, or None. A value that already looks like a
+        Stream slug (contains a hyphen, not purely numeric) is returned as-is."""
+        if attendee_id and "-" in attendee_id and not attendee_id.isdigit():
+            return attendee_id
+        person = self.get(attendee_id)
+        return person.get("streamchat_user_id") if person else None
